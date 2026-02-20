@@ -1,0 +1,342 @@
+        private void CaptureAndRecognize()
+        {
+            try
+            {
+                // 获取魔兽世界窗口指定坐标的颜色 (1126, 1101),如果正在施法，颜色是40704  1142,1387
+                int castingColor = GetWindowPixelColor(hWnd, 1126, 1101);
+               // 获取魔兽世界窗口指定坐标的颜色 ,如果正在战斗，颜色会改变 ,在那个位置放了水
+                int fightColor = GetWindowPixelColor(hWnd, 1141, 1387);
+
+                // 获取魔兽世界窗口指定坐标的颜色 (447, 58)
+                int targetColor = GetWindowPixelColor(hWnd, 447, 58);
+                //  Logger.AddLog("targetColor:" + targetColor);
+                // 判断targetColor是否在colorArray中
+
+                // 颜色数组：210 - 红色，59302 - 黄色 53202
+                List<int> colorArray = new List<int> { 210, 53202 };
+                //测试假人为灰色
+                colorArray.Add(6908009);
+                //测试代码
+               // GameState.TargetDistance1 = 65;
+                bool isTargetInArray = false;
+                foreach (int color in colorArray)
+                {
+                    if (targetColor == color)
+                    {
+                        isTargetInArray = true;
+                        break;
+                    }
+
+                    else
+                    {
+                        Logger.AddLog("目标血条颜色："+ targetColor);
+                    }
+                }
+
+                int deadColor = GetWindowPixelColor(hWnd, 549, 83);
+
+                // 线程安全地更新共享状态
+                lock (_stateLock)
+                {
+                    if (castingColor == 40704)
+                    {
+                        _IsCasting = true;
+                    }
+                    else
+                    {
+                        _IsCasting = false;
+                    }
+
+                    if (fightColor == 4021093)
+                    {
+                        _InFight = true;
+                    }
+                    else
+                    {
+                        _InFight = false;
+                    }
+
+                    if (deadColor == 53759)
+                    {
+                        _targetDead = true;
+                        _targetAttackAble = false;
+                        _Targethelth = 0;
+                    }
+                    else
+                    {
+                        _targetDead = false;
+                    }
+
+                    _targetAttackAble = (!_targetDead && isTargetInArray);
+                }
+
+
+
+                // 将int颜色转换为RGB分量 (Win32格式: 0x00BBGGRR)
+                // int r = (targetColor >> 0) & 0xFF;
+                // int g = (targetColor >> 8) & 0xFF;
+                // int b = (targetColor >> 16) & 0xFF;
+                // Logger.AddLog($"目标坐标颜色: , Int={targetColor}");
+                // 1. 截取屏幕
+                using (Bitmap screenshot = CaptureScreen())
+                {
+                    // 2. 裁剪出生命值区域
+                    using (Bitmap tRegion = CropImage(screenshot, healthRect))
+                    {
+                        // 3. 使用OCR识别数字
+                        string ts = RecognizeText(tRegion);
+                        float tf = ParseHealthPercentage(ts);
+                        tf = ValidatePercentage(tf);
+                        if (tf >= 0f && tf <= 1f)
+                        {
+                            lock (_stateLock)
+                            {
+                                _Mehelth = tf;
+                            }
+                        }
+
+                        //  Logger.AddLog("生命值:"+ tf.ToString());
+
+                    }
+
+
+                    // 2. 裁剪出魔法值区域
+                    using (Bitmap tRegion = CropImage(screenshot, manaRect))
+                    {
+                        // 3. 使用OCR识别数字
+                        string ts = RecognizeText(tRegion);
+                        float tf = ParseHealthPercentage(ts);
+                        // Logger.AddLog("魔法值:" + tf.ToString());
+
+                        tf = ValidatePercentage(tf);
+                        if (tf >= 0f && tf <= 1f)
+                        {
+                            lock (_stateLock)
+                            {
+                                _MeMana = tf;
+                            }
+                        }
+
+
+                    }
+
+                    // 6.裁剪出当前坐标
+
+                    using (Bitmap tRegion = CropImage(screenshot, chajianlocationRect))
+                    {
+
+                        // 查找 tRegion 区域中颜色为黑色的点，获取最左上和最右下的坐标
+                        int minX = -1, minY = -1, maxX = -1, maxY = -1;
+                        bool foundBlack = false;
+
+                        for (int y = 0; y < tRegion.Height; y++)
+                        {
+                            for (int x = 0; x < tRegion.Width; x++)
+                            {
+                                Color pixel = tRegion.GetPixel(x, y);
+
+                                // 判断是否为黑色（RGB都小于20）
+                                if (pixel.R < 20 && pixel.G < 20 && pixel.B < 20)
+                                {
+                                    if (!foundBlack)
+                                    {
+                                        // 第一个黑色点，初始化坐标
+                                        minX = maxX = x;
+                                        minY = maxY = y;
+                                        foundBlack = true;
+                                    }
+                                    else
+                                    {
+                                        // 更新最左上和最右下的坐标
+                                        if (x < minX) minX = x;
+                                        if (y < minY) minY = y;
+                                        if (x > maxX) maxX = x;
+                                        if (y > maxY) maxY = y;
+                                    }
+                                }
+                            }
+                        }
+
+                        if (foundBlack)
+                        {
+                            //  Logger.AddLog($"黑色区域: 左上({minX}, {minY}), 右下({maxX}, {maxY})");
+
+                            int ti = 0;
+                            //  if(maxY+ chajianlocationRect .Left> ylocationRect.Right)
+                            {
+                                ti = maxY + chajianlocationRect.Left - ylocationRect.Right;
+                            }
+                            if (ti > 10 || ti < -10)
+                            {
+                                ti = 0;
+                            }
+
+
+                            // 新建 point1 和 point2
+
+                            xlocationRect = Rectangle.FromLTRB(xlocationRect.Left, xlocationRect.Top, xlocationRect.Right + ti, xlocationRect.Bottom);
+
+
+
+                            using (Bitmap tRegion1 = CropImage(screenshot, xlocationRect))
+                            {
+                                // 将tRegion转换为黑白图像
+                                Bitmap bwImage = ConvertToBlackWhite(tRegion1);
+
+                                string ts1 = RecognizeText(bwImage);
+                                // Logger.AddLog("当前X坐标:" + ts1);
+
+
+
+                                // 将字符串ts转为float
+                                float tf = StringToFloat(ts1);
+                                _location.X = tf;
+
+
+                            }
+
+
+                            //  if(maxY+ chajianlocationRect .Left> ylocationRect.Right)
+
+
+
+                            ylocationRect = Rectangle.FromLTRB(ylocationRect.Left + ti, ylocationRect.Top, ylocationRect.Right + ti, ylocationRect.Bottom);
+                            // 7.裁剪出当前y坐标
+                            using (Bitmap tRegion2 = CropImage(screenshot, ylocationRect))
+                            {
+                                // 将tRegion转换为黑白图像
+                                Bitmap bwImage = ConvertToBlackWhite(tRegion2);
+
+                                string ts1 = RecognizeText(bwImage);
+                                //  Logger.AddLog("当前Y坐标:" + ts1);
+
+
+                                // 将字符串ts转为float
+
+                                //   Logger.AddLog(tf1.ToString());
+                                float tf = StringToFloat(ts1);
+                                _location.Y = tf;
+
+                            }
+
+                        }
+                        else
+                        {
+
+                        }
+
+
+
+                    }
+
+
+
+
+                    // 8.裁剪出目标角度
+                    using (Bitmap tRegion = CropImage(screenshot, directionRect))
+                    {
+
+                        string ts1 = MatchArrowImage(tRegion);
+                        float tf1 = 0;
+                        float.TryParse(ts1, out tf1);
+                        _meDirection = tf1;
+                        // Logger.AddLog($"匹配到箭头: {fileName}");
+                    }
+
+                    //有目标时才获取目标生命值
+                    bool targetAttackAbleCopy;
+                    lock (_stateLock)
+                    {
+                        targetAttackAbleCopy = _targetAttackAble;
+                    }
+
+                    if (targetAttackAbleCopy)
+                    {
+                        float tf = 0f;
+                        float tf1 = 100f;
+                        float tf2 = 100f;
+
+                        // 3. 裁剪出目标生命值区域
+                        using (Bitmap tRegion = CropImage(screenshot, targethelthRect))
+                        {
+                            // 3. 使用OCR识别数字
+                            string ts = RecognizeText(tRegion);
+                            tf = ParseHealthPercentage(ts);
+                            tf = ValidatePercentage(tf);
+                        }
+
+                        // 4. 裁剪出目标生命值距离
+                        using (Bitmap tRegion = CropImage(screenshot, distanceRect1))
+                        {
+                            string ts1 = RecognizeText(tRegion);
+                            // ts1 是类似 "10-15" 的字符串，获取这两个数并求平均值
+                            if (!float.TryParse(ts1, out tf1))
+                            {
+                                // 转换失败
+                                tf1 = 102f;
+                            }
+
+                            if (tf1 >= 0f && tf1 < 100f)
+                            {
+                                // 保留有效值
+                            }
+                            else
+                            {
+                                tf1 = 101f;
+                            }
+                        }
+
+                        using (Bitmap tRegion = CropImage(screenshot, distanceRect2))
+                        {
+                            string ts1 = RecognizeText(tRegion);
+                            if (!float.TryParse(ts1, out tf2))
+                            {
+                                // 转换失败
+                                tf2 = 102f;
+                            }
+
+                            if (tf2 >= 0f && tf2 < 100f)
+                            {
+                                // 保留有效值
+                            }
+                            else
+                            {
+                                tf2 = 101f;
+                            }
+                        }
+
+                        // 线程安全地更新目标相关状态
+                        lock (_stateLock)
+                        {
+                            if (tf >= 0f && tf <= 1f)
+                            {
+                                _Targethelth = tf;
+                            }
+
+                            _Targetdistance1 = tf1;
+                            _Targetdistance2 = tf2;
+
+                            // 计算最终距离
+                            _Targetdistance = (tf1 < tf2) ? tf1 : tf2;
+                        }
+
+                    }
+
+                    // 5.裁剪出目标debuff
+                    using (Bitmap tRegion = CropImage(screenshot, targetdebuffRect))
+                    {
+                        // 清空_targetdebuff
+                        _targetdebuff = new string[0];
+                        // 判断tRegion是否与Resources\debuff文件夹中的某个图片相同，并将结果赋值给_targetdebuff
+                        _targetdebuff = MatchDebuffImage(tRegion);
+
+
+                    }
+                }
+
+            }
+            catch (Exception ex)
+            {
+                Logger.AddLog($"状态识别失败: {ex.Message} ");
+            }
+}

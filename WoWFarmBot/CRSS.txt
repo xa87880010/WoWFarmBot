@@ -1,0 +1,344 @@
+private void CaptureAndRecognize()
+{
+    try
+    {
+        // 获取窗口在屏幕上的位置（相对坐标偏移）
+
+
+        // 1. 先截取屏幕，用于后续颜色获取和OCR识别
+        using (Bitmap screenshot = CaptureScreen())
+        {
+            try
+            {
+                // 从 Bitmap 获取魔兽世界窗口指定坐标的颜色
+                int castingColor = GetBitmapPixelColor(screenshot, offsetX, offsetY, 1079, 1118);  // 如果正在施法，颜色是固定的
+                int fightColor = GetBitmapPixelColor(screenshot, offsetX, offsetY, 1141, 1387);  // 战斗颜色
+                int targetColor = GetBitmapPixelColor(screenshot, offsetX, offsetY, 447, 58);      // 目标颜色
+                                                                                                   //  Logger.AddLog("targetColor:" + targetColor);
+                                                                                                   // 判断targetColor是否在colorArray中
+
+                // 颜色数组：210 - 红色，59302 - 黄色 53202
+                List<int> colorArray = new List<int> { 210, 53202 };
+                //测试假人为灰色，6908009；友方目标为蓝色，13762560
+
+                colorArray.Add(6908009);
+
+                //死亡图标外框2194,207
+
+                bool isTargetInArray = false;
+
+                if (colorArray.Contains(targetColor))
+                {
+                    isTargetInArray = true;
+                }
+                else
+                {
+                    //  Logger.AddLog("目标血条颜色：" + targetColor);
+                }
+
+
+
+                //死亡那个字的位置取色
+                int deadColor = GetBitmapPixelColor(screenshot, offsetX, offsetY, 549, 83);
+
+                // 线程安全地更新共享状态
+                // 先获取所有需要的数据，避免在锁内调用耗时操作
+                fightColor = GetBitmapPixelColor(screenshot, offsetX, offsetY, 2440, 1053);  // 移到锁外
+
+                lock (_stateLock)
+                {
+                    if (castingColor == 16715123)
+                    {
+                        GameState.MeIsCasting = true;
+                    }
+                    else
+                    {
+                        GameState.MeIsCasting = false;
+                        // Logger.AddLog("施法颜色：" + castingColor);
+                    }
+
+                    //萨满的战斗判定,用的鱼肉宴席s
+                    if (fightColor == 4996614)
+                    {
+                        GameState.InFight = true;
+                        //    Logger.AddLog("战斗颜色：   " + fightColor);
+                    }
+                    else
+                    {
+                        GameState.InFight = false;
+                        // Logger.AddLog("战斗颜色：" + fightColor);
+                    }
+
+                    if (deadColor == 53759)
+                    {
+
+                        GameState.TargetDead = true;
+                        GameState.TargetAttackAble = false;
+                        GameState.TargetHealth = 0;
+                    }
+                    else
+                    {
+                        GameState.TargetDead = false;
+                    }
+                    GameState.TargetAttackAble = (!GameState.TargetDead && isTargetInArray);
+
+                    if (targetColor == 13762560)
+                    {
+                        GameState.TargetHeaLAble = true;
+                    }
+                    else
+                    {
+                        GameState.TargetHeaLAble = false;
+                    }
+
+
+                }
+            }
+
+            catch (Exception ex)
+            {
+                Logger.AddLog($"识别状态失败: {ex.Message}\n{ex.StackTrace}");
+            }
+            try
+            {
+                // 2. 裁剪出生命值区域
+                using (Bitmap tRegion = CropImage(screenshot, healthRect))
+                {
+                    // 3. 使用OCR识别数字
+                    string ts = RecognizeText(tRegion);
+                    float tf = ParseHealthPercentage(ts);
+                    tf = ValidatePercentage(tf);
+                    if (tf >= 0f && tf <= 1f)
+                    {
+                        lock (_stateLock)
+                        {
+                            GameState.MeHealth = tf;
+                        }
+                    }
+
+                    //  Logger.AddLog("生命值:"+ tf.ToString());
+
+                }
+
+
+                // 2. 裁剪出魔法值区域
+                using (Bitmap tRegion = CropImage(screenshot, manaRect))
+                {
+                    // 3. 使用OCR识别数字
+                    string ts = RecognizeText(tRegion);
+                    float tf = ParseHealthPercentage(ts);
+                    // Logger.AddLog("魔法值:" + tf.ToString());
+
+                    tf = ValidatePercentage(tf);
+                    if (tf >= 0f && tf <= 1f)
+                    {
+                        lock (_stateLock)
+                        {
+                            GameState.MeMana = tf;
+                        }
+                    }
+
+
+                }
+            }
+            catch (Exception ex)
+            {
+                Logger.AddLog($"OCR识别生命值失败: {ex.Message}\n{ex.StackTrace}");
+            }
+            //有目标时才获取目标生命值
+
+            try
+            {
+                bool targetexist = false;
+                lock (_stateLock)
+                {
+                    if (GameState.TargetAttackAble || GameState.TargetHeaLAble)
+                        targetexist = true;
+                }
+
+                if (targetexist)
+                {
+                    float tf = 0f;
+
+
+                    // 3. 裁剪出目标生命值区域
+                    using (Bitmap tRegion = CropImage(screenshot, targethelthRect))
+                    {
+                        //  使用OCR识别数字
+                        string ts = RecognizeText(tRegion);
+                        //Logger.AddLog("生命值ts:" + ts.ToString());
+                        tf = ParseHealthPercentage(ts);
+                        tf = ValidatePercentage(tf);
+                    }
+
+                    // 线程安全地更新目标相关状态
+                    lock (_stateLock)
+                    {
+                        if (tf >= 0f && tf <= 1f)
+                        {
+                            GameState.TargetHealth = tf;
+                        }
+
+                    }
+                }
+                else
+                {
+                    // Logger.AddLog("目标不存在:" + GameState.TargetAttackAble.ToString()+ GameState.TargetHeaLAble);
+                }
+
+                // 5.裁剪出目标debuff，这里用到了wa打地鼠
+
+                //识图位置：暗影箭1132,954 鬼影缠身1199,954 痛苦无常 痛苦诅咒1268,954 腐蚀术1398,954 生命分流1515,984
+
+                // 获取魔兽世界窗口指定坐标的颜色 (447, 58)
+
+                // 读取是否可攻击状态，需要加锁
+                bool targetAttackAble = false;
+                lock (_stateLock)
+                {
+                    targetAttackAble = GameState.TargetAttackAble;
+                }
+
+                if (targetAttackAble)
+                {
+                    int jianColor = GetBitmapPixelColor(screenshot, offsetX, offsetY, 1169, 955);
+                    int guiColor = GetBitmapPixelColor(screenshot, offsetX, offsetY, 1199, 954);
+                    int wuColor = GetBitmapPixelColor(screenshot, offsetX, offsetY, 1268, 954);
+                    int zuColor = GetBitmapPixelColor(screenshot, offsetX, offsetY, 1357, 958);
+                    int fuColor = GetBitmapPixelColor(screenshot, offsetX, offsetY, 1398, 954);
+                    int fenColor = GetBitmapPixelColor(screenshot, offsetX, offsetY, 1516, 995);
+                    int kuaifuColor = GetBitmapPixelColor(screenshot, offsetX, offsetY, 1407, 998);
+                    int xiColor = GetBitmapPixelColor(screenshot, offsetX, offsetY, 1136, 954);
+                    List<string> tCastOrder = new List<string>();
+
+                    if (jianColor == 16121343)
+                    {
+                        tCastOrder.Add("anyingjian");
+                        // Logger.AddLog("jian" + jianColor);
+                    }
+                    else
+                    {
+                        // Logger.AddLog("jian" + jianColor);
+                    }
+                    if (guiColor == 16187135)
+                    {
+                        tCastOrder.Add("guiyinchanshen");
+                        // Logger.AddLog("gui" + guiColor);
+                    }
+                    else
+                    {
+                        //  Logger.AddLog("gui    " + guiColor);
+                    }
+                    if (wuColor == 16187135)
+                    {
+                        tCastOrder.Add("tongkuwuchang");
+                    }
+                    else
+                    {
+                        //Logger.AddLog("wu" + wuColor);
+                    }
+                    if (zuColor == 14154239) //16187135
+                    {
+                        tCastOrder.Add("tongkuzuzhou");
+                    }
+                    else
+                    {
+                        //  Logger.AddLog("zu" + zuColor);
+                    }
+                    if (fuColor == 16252671)
+                    {
+                        tCastOrder.Add("fushishu");
+                    }
+                    else
+                    {
+                        // Logger.AddLog("fu" + fuColor);
+                    }
+                    if (fenColor == 657930)
+                    {
+                        tCastOrder.Add("shengminfenliu");
+
+                        // Logger.AddLog("fen   " + fenColor);
+                    }
+                    else
+                    {
+                        // Logger.AddLog("fen" + fenColor);
+                    }
+                    if (kuaifuColor == 4456226)
+                    {
+                        tCastOrder.Add("kuaizhao");
+                    }
+                    else
+                    {
+                        //   Logger.AddLog("kuaifu" + kuaifuColor);
+                    }
+
+                    if (xiColor == 15134447)
+                    {
+                        tCastOrder.Add("xiqulinghun");
+                    }
+                    else
+                    {
+                        //  Logger.AddLog("xi" + xiColor);
+                    }
+
+                    lock (_stateLock)
+                    {
+                        GameState.SSCastOrder.Clear();
+                        GameState.SSCastOrder.AddRange(tCastOrder);
+                    }
+                }
+
+                else
+                {
+                    lock (_stateLock)
+                    {
+                        List<string> tCastOrder = new List<string>();
+                        int fenColor = GetBitmapPixelColor(screenshot, offsetX, offsetY, 1516, 995);
+                        if (fenColor == 657930)
+                        {
+                            tCastOrder.Add("shengminfenliu");
+
+                            // Logger.AddLog("fen   " + fenColor);
+                        }
+
+                        GameState.SSCastOrder.Clear();
+                        GameState.SSCastOrder = tCastOrder;
+
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                Logger.AddLog($"SS打地鼠识别失败: {ex.Message}\n{ex.StackTrace}");
+            }
+        }
+    }
+    catch (Exception ex)
+    {
+        Logger.AddLog($"状态识别失败: {ex.Message}\n堆栈：{ex.StackTrace}");
+        Thread.Sleep(1000); // 暂停 3 秒后重试
+
+        try
+        {
+            // 停止
+            if (_isRunning)
+            {
+                btnStop_Click(null, null);
+            }
+            Thread.Sleep(1000);
+            if (!_isRunning)
+            {
+                btnStart_Click(null, null);
+            }
+
+        }
+        catch (Exception ex1)
+        {
+            Logger.AddLog($"重启程序失败: {ex1.Message}\n堆栈：{ex1.StackTrace}");
+
+        }
+
+
+
+    }
+}

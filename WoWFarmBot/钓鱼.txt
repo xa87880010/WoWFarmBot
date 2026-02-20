@@ -1,0 +1,417 @@
+using CSCore;
+using CSCore.CoreAudioAPI;
+using System;
+using System.ComponentModel;
+using System.Diagnostics;
+using System.Drawing;
+using System.IO;
+using System.Runtime.InteropServices;
+using System.Threading;
+using System.Threading.Tasks;
+using System.Timers;
+using System.Windows.Forms;
+
+
+namespace WindowsFormsApplication1
+{
+    public partial class Form1 : Form
+    {
+        // Windows API 导入：用于发送消息、查找窗口和获取键盘状态
+        [DllImport("user32.dll", CharSet = CharSet.Auto)]
+        private static extern int SendMessage(IntPtr hWnd, int Msg, Keys keyCode, int lParam);
+
+        [DllImport("user32.dll", CharSet = CharSet.Auto)]
+        private static extern IntPtr FindWindow(string lpClassName, string lpWindowName);
+
+        [DllImport("user32.dll")]
+        public static extern int GetAsyncKeyState(int vKey);
+
+        // 常量定义
+        const int WM_KEYDOWN = 0x0100; // Windows 消息：按键按下
+        const int WM_KEYUP = 0x0101;   // Windows 消息：按键抬起
+
+        // 配置参数
+        private float highsound = 0.16F; // 触发音量阈值：当音量超过此值视为鱼上钩
+
+
+
+        // 基准分辨率：2560x1440 下的原始坐标
+        private readonly int baseWidth = 2560;
+        private readonly int baseHeight = 1440;
+        private readonly Point basePoint = new Point(1113, 195);
+
+
+
+
+        // 公共冷却时间：抛竿后的最小间隔(毫秒)
+        static int GCD = 1500;
+
+        // 成员变量
+        public static IntPtr hWnd = IntPtr.Zero; // 游戏窗口句柄
+        private float maxsound = 0; // 用于记录监测到的最大音量（调试用）
+
+        public TimeSpan timeleft; // 倒计时时间跨度
+
+        // 定时器：用于后台倒计时检测
+        private System.Timers.Timer timer = new System.Timers.Timer();
+
+        // 后台工作线程：防止UI卡顿，执行核心钓鱼逻辑
+        BackgroundWorker m_Worker;
+        bool m_NeedRun = false; // 控制后台线程运行的标志位
+
+        // 钓鱼状态变量
+        private bool findyupiao = false; // 标记是否处于等待鱼上钩的状态
+
+        /// <summary>
+        /// Windows API: 注册热键
+        /// </summary>
+        [DllImport("user32")]
+        public static extern bool RegisterHotKey(IntPtr hWnd, int id, uint control, Keys vk);
+
+        public Form1()
+        {
+            InitializeComponent();
+            CheckForIllegalCrossThreadCalls = false; // 允许跨线程操作UI控件（不推荐生产环境使用，但简化了代码）
+
+            // 注册热键：Ctrl + C (ID: 8879) 用于触发停止逻辑
+            RegisterHotKey(this.Handle, 8879, 1, Keys.C);
+
+            // 初始化定时器
+            timer.Interval = 1000;
+            timer.Elapsed += new ElapsedEventHandler(timer_Elapsed);
+            timer.Enabled = true;
+
+            // 初始化后台工作线程
+            m_Worker = new BackgroundWorker();
+            m_Worker.DoWork += new DoWorkEventHandler(m_Worker_DoWork);
+
+            // 查找魔兽世界窗口
+            hWnd = FindWindow(null, "魔兽世界");
+            if (hWnd != IntPtr.Zero)
+            {
+                logwrite("当前窗口ID：" + hWnd.ToString());
+            }
+            else
+            {
+                logwrite("没找到窗口ID：");
+            }
+        }
+
+
+        /// <summary>
+        /// Windows API: 获取设备场景（屏幕DC）
+        /// </summary>
+        [DllImport("user32.dll")]
+        private static extern IntPtr GetDC(IntPtr hwnd);
+
+        /// <summary>
+        /// Windows API: 获取指定坐标点的颜色
+        /// </summary>
+        [DllImport("gdi32.dll")]
+        private static extern int GetPixel(IntPtr hdc, Point p);
+
+        /// <summary>
+        /// Windows API: 释放设备场景
+        /// </summary>
+        [DllImport("user32.dll")]
+        private static extern IntPtr ReleaseDC(IntPtr hwnd, IntPtr hdc);
+
+
+
+
+        /// <summary>
+        /// Windows API: 位块传输（复制图像）
+        /// </summary>
+
+
+        /// <summary>
+        /// 核心钓鱼逻辑函数
+        /// 功能：检测是否需要补饵、抛竿、监测浮漂和音量、收竿
+        /// </summary>
+        /// <returns>是否找到鱼（是否有动作）</returns>
+        /// 
+
+        bool zhaoyu()
+        {
+            int shagnerTime = ((int)timeleft.TotalSeconds);
+            int yushu = shagnerTime % 600; // 每10分钟(600秒)补一次饵
+
+            // 1. 自动补饵逻辑
+            if (yushu < 3 && shagnerTime > 600)
+            {
+                logwrite("600秒上一次饵");
+                BackPressKey(Keys.D9); // 模拟按下数字9键（假设是补饵宏）
+                Thread.Sleep(3000);
+            }
+
+            // 2. 抛竿逻辑
+            if (!findyupiao)
+            {
+                logwrite("开始抛竿");
+                BackPressKey(Keys.D1); // 模拟按下数字1键（钓鱼技能）
+                Thread.Sleep(GCD);
+                findyupiao = true; // 标记为已抛竿，进入等待状态
+            }
+            else
+            {
+                // 3. 浮漂位置监测（颜色检测）
+                // 根据窗口大小动态计算监测点坐标
+                //  hWnd = FindWindow(null, "魔兽世界");
+                IntPtr dc =   GetDC(IntPtr.Zero);
+                Point p = new Point(MousePosition.X, MousePosition.Y);
+                int c = GetPixel(dc, p);
+                int c1 = GetPixel(dc, basePoint);
+                // 更新UI显示
+                label7.Text = "当前鼠标位置" + MousePosition.X.ToString() + "," + MousePosition.Y.ToString() + " 颜色" + c.ToString() + " | 监测点坐标" + p.X.ToString() + "," + p.Y.ToString() + " 颜色" + c.ToString();
+
+                // 颜色值 65300 对应特定的浮漂状态（需根据实际游戏环境校准）
+                if (c1 == 65300)
+                {
+                    logwrite("找到浮漂，有效互动范围：等待浮漂跳动");
+                }
+                else
+                {
+                    logwrite("无效范围：重新抛竿,Color：" + c1.ToString());
+                    findyupiao = false; // 颜色不对，说明浮漂不在有效区，重新抛竿
+                    return false;
+                }
+
+                // 4. 鱼上钩判定逻辑
+                // 方案A：通过音量检测（当前启用）
+                if (fishsound > highsound)
+                {
+                    Random newrand = new Random();
+                    logwrite("游戏音量:" + fishsound.ToString() + "," + "找到鱼！");
+                    Thread.Sleep(newrand.Next(300, 800)); // 随机延迟防检测
+                    BackPressKey(Keys.NumPad9); // 模拟按下小键盘9（假设是收竿/互动键）
+                    logwrite("抬杆！");
+                    Thread.Sleep(2000);
+                    findyupiao = false; // 重置状态，准备下一次抛竿
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        /// <summary>
+        /// 通过 SendMessage 向目标窗口发送后台按键
+        /// 优点：不需要游戏窗口处于前台，且不易被前台输入法干扰
+        /// </summary>
+        /// <param name="keyCode">按键键值</param>
+        public void BackPressKey(Keys keyCode)
+        {
+            if (hWnd != IntPtr.Zero)
+            {
+                logwrite("尝试按键进行：" + keyCode.ToString());
+                SendMessage(hWnd, WM_KEYDOWN, keyCode, 0);
+                Thread.Sleep(50); // 防抖延迟
+                SendMessage(hWnd, WM_KEYUP, keyCode, 0);
+            }
+            else
+            {
+                logwrite("hWnd=0");
+            }
+        }
+
+        /// <summary>
+        /// 后台工作线程执行函数
+        /// 循环执行钓鱼逻辑
+        /// </summary>
+        void m_Worker_DoWork(object sender, DoWorkEventArgs e)
+        {
+            while (m_NeedRun)
+            {
+                fish_start(); // 初始化（目前仅包含Sleep）
+                zhaoyu();     // 执行核心钓鱼逻辑
+            }
+        }
+
+        /// <summary>
+        /// 初始化抛竿前的准备动作
+        /// </summary>
+        void fish_start()
+        {
+            Thread.Sleep(300);
+        }
+
+        /// <summary>
+        /// 日志输出函数
+        /// 功能：向UI的TextBox追加日志，并防止重复日志刷屏
+        /// </summary>
+        /// <param name="ts">日志内容</param>
+       
+
+        public string oldlog = "";
+        public void logwrite(string ts)
+        {
+            if (oldlog != ts)
+            {
+                textBox1.AppendText(ts + "\r\n");
+                textBox1.Refresh(); // 立即刷新界面
+                oldlog = ts;
+            }
+        }
+
+        /// <summary>
+        /// 定时器事件：用于倒计时和自动退出
+        /// </summary>
+        void timer_Elapsed(object sender, ElapsedEventArgs e)
+        {
+            if (m_NeedRun)
+            {
+                timeleft = Stoptime - DateTime.Now;
+                label1.Text = timeleft.TotalSeconds.ToString().Split('.')[0];
+
+                // 时间到自动退出程序
+                if (timeleft.TotalSeconds < 0)
+                {
+                    // 检查复选框是否被勾选
+                    if (this.checkBox1.Checked)
+                    {
+                        // 弹出确认框，防止误触
+                        //DialogResult result = MessageBox.Show("时间已到，即将关闭计算机。确定吗？", "确认关机", MessageBoxButtons.OKCancel);
+                      //  if (result == DialogResult.OK)
+                        {
+                            // 调用系统关机命令
+                            System.Diagnostics.Process.Start("shutdown", "/s /t 0");
+                        }
+                    }
+                    System.Environment.Exit(0);
+                }
+            }
+        }
+
+        DateTime Stoptime = DateTime.Now;
+
+        /// <summary>
+        /// 开始按钮事件
+        /// 启动倒计时，开启后台线程
+        /// </summary>
+        private void button1_Click(object sender, EventArgs e)
+        {
+            Stoptime = DateTime.Now + new TimeSpan(0, (int)numericUpDown1.Value, 0);
+            if (m_Worker.IsBusy) return;
+
+            m_NeedRun = true;
+            //set_mouse(); // 设置鼠标位置（目前逻辑不完整）
+            button2.Focus();
+            m_Worker.RunWorkerAsync();
+        }
+
+        /// <summary>
+        /// 停止/退出按钮事件
+        /// </summary>
+        private void button2_Click(object sender, EventArgs e)
+        {
+            m_NeedRun = false;
+            System.Environment.Exit(0);
+        }
+
+        /// <summary>
+        /// 暂停按钮点击事件
+        /// </summary>
+        private void button3_Click(object sender, EventArgs e)
+        {
+            m_NeedRun = !m_NeedRun;
+            if (!m_NeedRun)
+            {
+                logwrite("程序已暂停");
+                button3.Text = "▶️ 继续";
+            }
+            else
+            {
+                logwrite("程序继续运行");
+                button3.Text = "⏸️ 暂停";
+                if (!m_Worker.IsBusy)
+                {
+                    m_Worker.RunWorkerAsync();
+                }
+            }
+        }
+
+        /// <summary>
+        /// 热键处理
+        /// 拦截 Windows 消息，当按下注册的热键(Ctrl+C)时，触发停止按钮点击事件 
+        /// </summary>
+        protected override void WndProc(ref Message m)
+        {
+            switch (m.Msg)
+            {
+                case 0x0312: // WM_HOTKEY 消息
+                    if (m.WParam.ToString().Equals("8879"))
+                    {
+                        button2.PerformClick(); // 模拟点击退出按钮
+                    }
+                    break;
+            }
+            base.WndProc(ref m);
+        }
+
+        // --- 音频处理相关代码 ---
+
+        /// <summary>
+        /// 获取默认音频会话管理器
+        /// </summary>
+        private static AudioSessionManager2 GetDefaultAudioSessionManager2(DataFlow dataFlow)
+        {
+            using (var enumerator = new MMDeviceEnumerator())
+            {
+                using (var device = enumerator.GetDefaultAudioEndpoint(dataFlow, Role.Multimedia))
+                {
+                    var sessionManager = AudioSessionManager2.FromMMDevice(device);
+                    return sessionManager;
+                }
+            }
+        }
+
+        /// <summary>
+        /// 获取游戏进程的音频峰值
+        /// 用于判断是否有“鱼上钩”的声音
+        /// </summary>
+        private float fishsound
+        {
+            get
+            {
+                using (var sessionManager = GetDefaultAudioSessionManager2(DataFlow.Render))
+                {
+                    using (var sessionEnumerator = sessionManager.GetSessionEnumerator())
+                    {
+                        foreach (var session in sessionEnumerator)
+                        {
+                            using (var audioSessionControl2 = session.QueryInterface<AudioSessionControl2>())
+                            {
+                                var process = audioSessionControl2.Process;
+                                using (var audioMeterInformation = session.QueryInterface<AudioMeterInformation>())
+                                {
+                                    var value = audioMeterInformation.GetPeakValue();
+                                    if (value != 0 && process != null)
+                                    {
+                                        // 仅关注魔兽世界或怀旧服进程
+                                        string processName = process.ProcessName;
+                                        if (processName == "WowClassic" || processName == "魔兽世界")
+                                        {
+                                            // 更新UI显示
+                                            label3.Text = "进程名称:" + processName;
+                                            label2.Text = "进程ID:" + audioSessionControl2.ProcessID.ToString();
+                                            label4.Text = "窗口名称:" + process.MainWindowTitle;
+                                            label5.Text = "当前音量:" + value.ToString();
+
+                                            // 记录最大音量
+                                            if (value > maxsound)
+                                            {
+                                                maxsound = value;
+                                                label6.Text = "最大音量:" + maxsound.ToString();
+                                            }
+                                            return value;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                return -1;
+            }
+        }
+    }
+}
